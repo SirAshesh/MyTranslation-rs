@@ -15,6 +15,12 @@ const NEAR_RING_PAD: f32 = 4.0;
 const NEAR_RING_OUTER_PAD: f32 = 4.5;
 const LINEART_CONTRAST_THRESHOLD: f32 = 26.0;
 const SEED_INSET_FROM_ALLOW: f32 = 1.2;
+const THICK_ART_LUMA: f32 = 90.0;
+const THICK_ART_EDGE_LUMA: f32 = 150.0;
+const THICK_ART_RADIUS: usize = 2;
+const THICK_ART_TEXT_PAD: f32 = 4.0;
+const THICK_ART_SPAN_RATIO: f32 = 2.0;
+const THICK_ART_MAX_DARK_SHARE: f32 = 0.35;
 
 pub(super) struct LineBackground {
     pub(super) bg_rgb: [f32; 3],
@@ -461,5 +467,92 @@ pub(super) fn protect_boundary_connected_lineart(
             &any_line_quad,
             protected_lineart,
         );
+    }
+}
+
+fn square_neighbours(idx: usize, w: usize, h: usize, radius: usize) -> impl Iterator<Item = usize> {
+    let (cx, cy) = (idx % w, idx / w);
+    (cy.saturating_sub(radius)..=(cy + radius).min(h - 1)).flat_map(move |ny| {
+        (cx.saturating_sub(radius)..=(cx + radius).min(w - 1)).map(move |nx| ny * w + nx)
+    })
+}
+
+pub(super) fn protect_thick_art(
+    roi: &RoiBuffers,
+    bubble: &Bubble,
+    protected_lineart: &mut [bool],
+) {
+    let (w, h) = (roi.w, roi.h);
+    let dark: Vec<bool> = (0..w * h)
+        .map(|idx| rgb_luminance(roi.rgb_at(idx)) < THICK_ART_LUMA)
+        .collect();
+    if dark.iter().filter(|&&is_dark| is_dark).count() as f32 > THICK_ART_MAX_DARK_SHARE * (w * h) as f32 {
+        return;
+    }
+    let edge: Vec<bool> = (0..w * h)
+        .map(|idx| rgb_luminance(roi.rgb_at(idx)) < THICK_ART_EDGE_LUMA)
+        .collect();
+    let is_core = |idx: usize| {
+        let (x, y) = (idx % w, idx / w);
+        x >= THICK_ART_RADIUS
+            && y >= THICK_ART_RADIUS
+            && x + THICK_ART_RADIUS < w
+            && y + THICK_ART_RADIUS < h
+            && square_neighbours(idx, w, h, THICK_ART_RADIUS).all(|n| dark[n])
+    };
+    let is_text = |idx: usize| {
+        let px = (roi.x1 + (idx % w) as u32) as f32 + 0.5;
+        let py = (roi.y1 + (idx / w) as u32) as f32 + 0.5;
+        bubble.lines.iter().any(|line| {
+            point_in_expanded_quad(px, py, &line.quad, THICK_ART_TEXT_PAD)
+        })
+    };
+
+    let glyph = bubble
+        .lines
+        .iter()
+        .map(|line| line.true_w.min(line.true_h))
+        .fold(0.0, f32::max);
+    let mut visited = vec![false; w * h];
+    let mut spanned = vec![false; w * h];
+    for seed in (0..w * h).filter(|&idx| is_core(idx)) {
+        if visited[seed] {
+            continue;
+        }
+        visited[seed] = true;
+        let mut queue = VecDeque::from([seed]);
+        let mut component = Vec::new();
+        while let Some(idx) = queue.pop_front() {
+            component.push(idx);
+            for next in square_neighbours(idx, w, h, 1) {
+                if !visited[next] && is_core(next) {
+                    visited[next] = true;
+                    queue.push_back(next);
+                }
+            }
+        }
+        if component.iter().all(|&idx| is_text(idx)) {
+            continue;
+        }
+        let mut mass = Vec::new();
+        let mut spread: VecDeque<usize> = component.into();
+        while let Some(idx) = spread.pop_front() {
+            if spanned[idx] {
+                continue;
+            }
+            spanned[idx] = true;
+            mass.push(idx);
+            spread.extend(square_neighbours(idx, w, h, 1).filter(|&n| edge[n] && !spanned[n]));
+        }
+        let span = |axis: fn(usize, usize) -> usize| {
+            let coords = mass.iter().map(|&idx| axis(idx, w));
+            (coords.clone().max().unwrap_or(0) - coords.min().unwrap_or(0) + 1) as f32
+        };
+        let longest = span(|idx, w| idx % w).max(span(|idx, w| idx / w));
+        if longest >= THICK_ART_SPAN_RATIO * glyph {
+            for idx in mass {
+                protected_lineart[idx] = true;
+            }
+        }
     }
 }

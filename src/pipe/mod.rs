@@ -1,3 +1,4 @@
+pub mod bubble_detector;
 pub mod bubble_recovery;
 pub mod clustering;
 #[cfg(feature = "free-mode")]
@@ -7,14 +8,18 @@ pub mod inpainting;
 pub mod llm_client;
 mod llm_wire;
 pub mod local_runtime;
+pub mod model_store;
 pub mod ocr;
+mod onnx_session;
 pub mod prompts;
 pub mod renderer;
+pub mod residual_ink;
 pub mod text_cleaner;
 pub mod translator;
 
-pub use clustering::cluster_lines;
-pub use inpainting::clean_image_text;
+pub use bubble_detector::{BubbleDetector, BubbleZones, BUBBLE_DETECTOR_SPEC};
+pub use clustering::{cluster_lines, cluster_lines_with_scope};
+pub use inpainting::{clean_image_text, clean_image_text_neural, NeuralInpainter, NeuralModel};
 pub use ocr::OcrManager;
 pub use renderer::ComicRenderer;
 pub use translator::Translator;
@@ -34,7 +39,7 @@ const MAX_IMAGE_HEIGHT: u32 = 16_384;
 const MAX_IMAGE_PIXELS: u64 = 40_000_000;
 const MAX_DECODE_ALLOC_BYTES: u64 = 256 * 1024 * 1024;
 
-fn decode_bounded_rgb_image(image_bytes: &[u8]) -> Result<RgbImage, String> {
+pub fn decode_bounded_rgb_image(image_bytes: &[u8]) -> Result<RgbImage, String> {
     let dim_reader = ImageReader::new(Cursor::new(image_bytes))
         .with_guessed_format()
         .map_err(|e| format!("Failed to inspect image format: {}", e))?;

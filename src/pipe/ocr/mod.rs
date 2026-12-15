@@ -98,9 +98,14 @@ impl OcrManager {
         } else {
             "Server-rs/models"
         };
-        let model_dir = Path::new(model_dir_str);
+        Self::from_model_dir(Path::new(model_dir_str))
+    }
 
-        info!("Initializing Native Rust RapidOCR from {}...", model_dir_str);
+    pub fn from_model_dir(model_dir: &Path) -> Result<Self, String> {
+        info!(
+            "Initializing Native Rust RapidOCR from {}...",
+            model_dir.display()
+        );
         let cache = ModelCache::new(model_dir);
         cache
             .ensure_model_set(&PPOCRV6_SMALL, ModelDownloadMode::Missing)

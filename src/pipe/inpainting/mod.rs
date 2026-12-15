@@ -1,4 +1,6 @@
 mod guard;
+mod neural;
+mod neural_model;
 mod solver;
 mod tail;
 #[cfg(test)]
@@ -10,9 +12,11 @@ use crate::model::{Bubble, LineInfo};
 use crate::pipe::clustering::is_interior_cleanup_line;
 use guard::{
     build_any_core_mask, estimate_line_background, line_roi_bounds,
-    protect_boundary_connected_lineart, rgb_luminance,
+    protect_boundary_connected_lineart, protect_thick_art, rgb_luminance,
 };
 use image::{Rgb, RgbImage};
+pub use neural_model::NeuralModel;
+pub use neural::NeuralInpainter;
 use rayon::prelude::*;
 use solver::{
     absorb_contrasting_halo, absorb_contrasting_halo_with_threshold, compute_local_extrema,
@@ -63,20 +67,54 @@ fn point_in_expanded_quad(px: f32, py: f32, quad: &[[f32; 2]; 4], pad: f32) -> b
     point_in_anisotropic_quad(px, py, quad, pad, pad)
 }
 
+struct CleanedBubble {
+    roi: RoiBuffers,
+    diffused_mask: Vec<bool>,
+    neural_mask: Vec<bool>,
+}
+
 pub fn clean_image_text(img: &mut RgbImage, bubbles: &[Bubble]) {
+    let cleaned = compute_cleaned_bubbles(img, bubbles, false);
+    apply_diffused_pixels(img, &cleaned);
+}
+
+pub fn clean_image_text_neural(
+    img: &mut RgbImage,
+    bubbles: &[Bubble],
+    inpainter: &NeuralInpainter,
+) -> Result<(), String> {
+    let cleaned = compute_cleaned_bubbles(img, bubbles, true);
+    apply_diffused_pixels(img, &cleaned);
+    for bubble in &cleaned {
+        let origin = (bubble.roi.x1, bubble.roi.y1);
+        inpainter.fill(img, origin, bubble.roi.w, &bubble.neural_mask)?;
+    }
+    Ok(())
+}
+
+fn compute_cleaned_bubbles(
+    img: &RgbImage,
+    bubbles: &[Bubble],
+    use_neural: bool,
+) -> Vec<CleanedBubble> {
     let (width, height) = (img.width(), img.height());
-    let cleaned_rois: Vec<(RoiBuffers, Vec<bool>)> = bubbles
+    bubbles
         .par_iter()
         .filter(|b| !b.lines.is_empty())
-        .filter_map(|b| compute_cleaned_bubble(img, b, width, height))
-        .collect();
+        .filter_map(|b| compute_cleaned_bubble(img, b, width, height, use_neural))
+        .collect()
+}
 
-    for (roi, final_mask) in cleaned_rois {
+fn apply_diffused_pixels(img: &mut RgbImage, cleaned: &[CleanedBubble]) {
+    for CleanedBubble {
+        roi, diffused_mask, ..
+    } in cleaned
+    {
         for dy in 0..roi.h {
             let y = roi.y1 + dy as u32;
             for dx in 0..roi.w {
                 let idx = dy * roi.w + dx;
-                if final_mask[idx] {
+                if diffused_mask[idx] {
                     let x = roi.x1 + dx as u32;
                     img.put_pixel(
                         x,
@@ -321,7 +359,8 @@ fn compute_cleaned_bubble(
     bubble: &Bubble,
     img_w: u32,
     img_h: u32,
-) -> Option<(RoiBuffers, Vec<bool>)> {
+    use_neural: bool,
+) -> Option<CleanedBubble> {
     let mut roi = RoiBuffers::from_image(img, bubble, img_w, img_h)?;
 
     let len = roi.w * roi.h;
@@ -561,6 +600,8 @@ fn compute_cleaned_bubble(
         &mut solid_dilate_allow,
     );
 
+    protect_thick_art(&roi, bubble, &mut protected_lineart);
+
     dilate_mask(&mut diffuse_mask, &diffuse_dilate_allow, roi.w, roi.h, 3);
     dilate_solid_bg(&mut solid_bg, &solid_dilate_allow, &protected_lineart, roi.w, roi.h, 2);
 
@@ -571,10 +612,23 @@ fn compute_cleaned_bubble(
         }
     }
 
-    if final_mask.iter().any(|&m| m) {
-        diffuse_masked_region(&final_mask, &protected_lineart, &solid_bg, &mut roi, 90);
-        Some((roi, final_mask))
-    } else {
-        None
+    if !final_mask.iter().any(|&m| m) {
+        return None;
     }
+
+    let mut neural_mask = vec![false; len];
+    if use_neural && !artwork_lines.is_empty() {
+        for idx in 0..len {
+            neural_mask[idx] = final_mask[idx] && solid_bg[idx].is_none();
+        }
+    }
+    let diffused_mask: Vec<bool> = (0..len)
+        .map(|idx| final_mask[idx] && !neural_mask[idx])
+        .collect();
+    diffuse_masked_region(&diffused_mask, &protected_lineart, &solid_bg, &mut roi, 90);
+    Some(CleanedBubble {
+        roi,
+        diffused_mask,
+        neural_mask,
+    })
 }

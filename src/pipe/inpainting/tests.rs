@@ -594,3 +594,36 @@ fn roi_expands_to_cover_lines_outside_bubble_bbox() {
         }
     }
 }
+
+#[test]
+fn keeps_tall_black_art_that_runs_beside_the_text() {
+    let mut img = RgbImage::from_pixel(220, 160, Rgb([250, 250, 250]));
+    for y in 10..150 {
+        for x in 92..102 {
+            img.put_pixel(x, y, Rgb([10, 10, 10]));
+        }
+    }
+    for y in 70..90 {
+        for x in 36..84 {
+            if (x - 36) % 12 < 4 {
+                img.put_pixel(x, y, Rgb([20, 20, 20]));
+            }
+        }
+    }
+
+    let mut bubble = make_bubble(30.0, 65.0, 98.0, 95.0);
+    bubble.source_text = "Huh".to_string();
+    bubble.lines[0].text = "Huh".to_string();
+    clean_image_text(&mut img, &[bubble]);
+
+    for y in 10..150 {
+        for x in 93..101 {
+            assert!(img.get_pixel(x, y)[0] < 40, "Art eroded at ({}, {})", x, y);
+        }
+    }
+    for y in 70..90 {
+        for x in 36..84 {
+            assert!(img.get_pixel(x, y)[0] > 200, "Text left at ({}, {})", x, y);
+        }
+    }
+}

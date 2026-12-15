@@ -414,3 +414,38 @@ fn test_tall_multi_column_manga_keeps_main_kana_and_merges_wide_single_char() {
     assert!(cleanup_line.x1 <= s_bubbles[0].x1 - 1.9);
     assert!(cleanup_line.x2 >= s_bubbles[0].x2 + 6.0);
 }
+
+#[test]
+fn test_all_text_scope_keeps_lines_filtered_as_junk() {
+    let sfx_line = || OcrLineItem {
+        text: "123".to_string(),
+        score: 0.95,
+        r#box: [[10.0, 10.0], [50.0, 10.0], [50.0, 25.0], [10.0, 25.0]],
+    };
+
+    assert!(cluster_lines(vec![sfx_line()], 200, 200, "en").is_empty());
+    let bubbles = cluster_lines_with_scope(vec![sfx_line()], 200, 200, "en", true);
+    assert_eq!(bubbles.len(), 1);
+}
+
+#[test]
+fn test_all_text_scope_drops_low_confidence_lines() {
+    let faint_line = OcrLineItem {
+        text: "HELLO".to_string(),
+        score: 0.3,
+        r#box: [[10.0, 10.0], [50.0, 10.0], [50.0, 25.0], [10.0, 25.0]],
+    };
+
+    assert!(cluster_lines_with_scope(vec![faint_line], 200, 200, "en", true).is_empty());
+}
+
+#[test]
+fn test_all_text_scope_drops_single_glyph_strokes() {
+    let stroke = OcrLineItem {
+        text: "7".to_string(),
+        score: 0.95,
+        r#box: [[10.0, 10.0], [50.0, 10.0], [50.0, 25.0], [10.0, 25.0]],
+    };
+
+    assert!(cluster_lines_with_scope(vec![stroke], 200, 200, "en", true).is_empty());
+}

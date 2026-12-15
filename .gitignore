@@ -14,7 +14,15 @@ extension/
 *.png
 *.webp
 !sample/
-!sample/**
+sample/*
+!sample/preview.gif
+!sample/raw.png
+!sample/raw1.png
+!sample/res1.png
+!sample/res2.png
+!sample/res3.png
+!sample/translated.png
+.claude/
 src/frontend/free
 src/pipe/free_mode
 storage.db

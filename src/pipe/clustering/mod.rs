@@ -21,6 +21,9 @@ use crate::pipe::text_cleaner::{
     contains_cjk, is_junk_or_sfx, join_manga_lines, normalize_source_text,
 };
 
+const ALL_TEXT_MIN_SCORE: f32 = 0.6;
+const ALL_TEXT_MIN_GLYPHS: usize = 2;
+
 struct Cluster {
     x1: f32,
     y1: f32,
@@ -313,11 +316,38 @@ pub(crate) fn rebuild_bubble_from_lines(
     })
 }
 
+pub fn bubble_from_region(
+    id: usize,
+    region: [f32; 4],
+    img_width: u32,
+    img_height: u32,
+    source_lang: &str,
+) -> Option<Bubble> {
+    let [x1, y1, x2, y2] = region;
+    let item = OcrLineItem {
+        r#box: [[x1, y1], [x2, y1], [x2, y2], [x1, y2]],
+        text: "detected".to_string(),
+        score: 1.0,
+    };
+    let line = line_from_ocr_item(&item, img_width, img_height)?;
+    rebuild_bubble_from_lines(id, vec![line], Vec::new(), img_width, img_height, source_lang, false)
+}
+
 pub fn cluster_lines(
     ocr_lines: Vec<OcrLineItem>,
     img_width: u32,
     img_height: u32,
     source_lang: &str,
+) -> Vec<Bubble> {
+    cluster_lines_with_scope(ocr_lines, img_width, img_height, source_lang, false)
+}
+
+pub fn cluster_lines_with_scope(
+    ocr_lines: Vec<OcrLineItem>,
+    img_width: u32,
+    img_height: u32,
+    source_lang: &str,
+    include_all_text: bool,
 ) -> Vec<Bubble> {
     if ocr_lines.is_empty() {
         return Vec::new();
@@ -331,11 +361,16 @@ pub fn cluster_lines(
             continue;
         };
 
-        if is_junk_or_sfx(&line.text, line.score, line.true_w, line.true_h) {
-            continue;
+        let is_removable = if include_all_text {
+            line.score >= ALL_TEXT_MIN_SCORE
+                && line.text.chars().filter(|c| c.is_alphanumeric()).count()
+                    >= ALL_TEXT_MIN_GLYPHS
+        } else {
+            !is_junk_or_sfx(&line.text, line.score, line.true_w, line.true_h)
+        };
+        if is_removable {
+            lines.push(line);
         }
-
-        lines.push(line);
     }
 
     if lines.is_empty() {
@@ -561,7 +596,7 @@ pub fn cluster_lines(
             img_width,
             img_height,
             effective_source_lang,
-            true,
+            !include_all_text,
         ) {
             bubbles.push(bubble);
             bubble_id += 1;
